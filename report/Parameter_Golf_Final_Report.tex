@@ -1,0 +1,288 @@
+\documentclass[10pt]{article}
+\usepackage[letterpaper,margin=0.62in]{geometry}
+\usepackage{graphicx,booktabs,tabularx,array,multirow}
+\usepackage{amsmath,amssymb}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{fancyhdr}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage{caption}
+\usepackage{titlesec}
+\usepackage{tcolorbox}
+\usepackage{siunitx}
+\definecolor{navy}{HTML}{17324D}
+\definecolor{blue}{HTML}{2F6690}
+\definecolor{light}{HTML}{F3F6F8}
+\definecolor{green}{HTML}{2F6B4F}
+\definecolor{red}{HTML}{9A3F3F}
+\hypersetup{colorlinks=true,linkcolor=navy,urlcolor=blue,citecolor=navy}
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{Parameter Golf Research Bench}
+\rhead{Parth Panchal}
+\cfoot{\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setlength{\headheight}{13pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{3.5pt}
+\setlist[itemize]{leftmargin=15pt,itemsep=1.2pt,topsep=2pt}
+\setlist[enumerate]{leftmargin=17pt,itemsep=1.2pt,topsep=2pt}
+\titleformat{\section}{\large\bfseries\color{navy}}{}{0pt}{}
+\titleformat{\subsection}{\normalsize\bfseries\color{navy}}{}{0pt}{}
+\captionsetup{font=small,labelfont=bf,skip=3pt}
+\newcommand{\bpb}{\,\mathrm{bpb}}
+\newcommand{\good}[1]{\textcolor{green}{\textbf{#1}}}
+\newcommand{\bad}[1]{\textcolor{red}{\textbf{#1}}}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\begin{document}
+
+% ==================== PAGE 1 ====================
+{\color{navy}\LARGE\bfseries Parameter Golf on a Fixed Laptop Budget}\par
+{\large Architecture ablations, interaction effects, and compressed-model evaluation}\par
+\vspace{3pt}
+\textbf{Parth Panchal} \hfill Final project, Parts 4--5\\
+\textbf{Frozen experiment snapshot:} \code{12bb9bf8394fcff4d6c17292a19ce8852bfb66e2}
+
+\begin{tcolorbox}[colback=light,colframe=navy,boxrule=0.7pt,arc=1.5mm,left=6pt,right=6pt,top=5pt,bottom=5pt]
+\textbf{Leaderboard result.} The selected model scores \textbf{1.556002 $\pm$ 0.002346 bpb} over three seeds after an int6 round-trip and stride-64 sliding evaluation. The largest compressed artifact is \textbf{5.576 MB}, below the 6.5 MB limit. The selected config is \code{configs/final/selected_final.yaml}.
+\end{tcolorbox}
+
+\section*{1. Question and hypotheses}
+The goal was to minimize FineWeb validation bits-per-byte under two hard constraints: no more than the \code{L5\_golf\_mini} training budget (40.96M tokens per run), and a final compressed artifact at most 6.5 MB. I asked three questions:
+\begin{enumerate}
+\item Which golf techniques help when tested alone at this scale?
+\item Do the individually measured effects predict the performance of a combined stack?
+\item How much bpb must be traded for compression, and does sliding-window evaluation preserve its gain after quantization?
+\end{enumerate}
+I expected LeakyReLU$^2$, recurrence, value residual, and XSA to help individually, while MLP 3x might be weak at laptop scale. For the required new idea, I hypothesized that alternating local and global attention could preserve long-range information through every other layer while adding no parameters. I also expected the final stack to show interaction effects rather than strict additivity.
+
+\section*{2. Setup}
+\begin{tabularx}{\textwidth}{@{}lX@{}}
+\toprule
+\textbf{Item} & \textbf{Setting} \\
+\midrule
+Baseline & Upstream \code{laptop/L5\_golf\_mini.yaml}; 6-layer, width-384 GPT; 6.602M parameters \\
+Data & FineWeb golf shards; one training shard; validation shard never used for training \\
+Tokenizer & SentencePiece FineWeb 1024-piece tokenizer \\
+Training budget & 2,500 steps $\times$ 16,384 tokens/step = \textbf{40,960,000 tokens} per run \\
+Evaluation & First \textbf{2,097,152 validation tokens}; bpb; sliding allowed only at evaluation \\
+Seeds & \code{1337, 42, 2026} for every controlled comparison \\
+Device & NVIDIA A100-PCIE-40GB; PyTorch 2.6.0+cu124; bfloat16; \code{torch.compile} enabled \\
+Run code & Project commit \code{56542a8e32f4ab46bb2484371a32c6df914781c1}; upstream \code{8418fc1bae85657190f11749483bf2e729b9702c} \\
+\bottomrule
+\end{tabularx}
+
+The simple $6ND$ proxy gives about 1.62 PFLOP for the 6.602M-parameter baseline and 2.06 PFLOP for the 8.371M-parameter final stack; it understates extra compute from depth recurrence. All comparisons use equal training tokens rather than equal wall-clock time.
+
+\newpage
+% ==================== PAGE 2 ====================
+\section*{3. Baseline reproduction and correctness}
+Across three seeds, the L5 baseline reached
+\[
+\boxed{1.636303 \pm 0.003831\ \bpb}
+\]
+with a mean training time of 2.619 minutes per run on one A100. The tutorial reference is 1.633 bpb and states that laptop-track reproductions should normally fall within about $\pm 0.01$; the observed difference is only +0.0033 bpb. This is close enough to treat the baseline pipeline as reproduced before making architectural claims.
+
+\begin{table}[h]
+\centering\small
+\caption{Baseline reproduction against the published laptop reference.}
+\begin{tabular}{lccc}
+\toprule
+ & \textbf{Mean bpb} & \textbf{Std} & \textbf{Difference from reference} \\
+\midrule
+Tutorial L5 reference & 1.633 & -- & -- \\
+This project, 3 seeds & 1.636303 & 0.003831 & +0.003303 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection*{New idea: alternating local attention}
+I added a new typed config key, \code{model.alt\_local\_window}. With a positive window, even-numbered Transformer blocks use causal local attention and odd-numbered blocks retain full causal attention. The experiment uses \code{alt\_local\_window=256}. The feature introduces no trainable parameters and keeps a global information path every other layer.
+
+\begin{tcolorbox}[colback=light,colframe=blue,boxrule=0.6pt,arc=1mm]
+\textbf{Implementation contract.} The bootstrap patch (1) adds the typed key to \code{ModelConfig}, (2) adds a causal local mask in \code{models/gpt.py}, (3) registers the feature in \code{GOLF\_FEATURES}, and (4) adds \code{test\_alt\_local\_attention\_causality\_and\_pattern} to \code{tests/test\_nanolm.py}.
+\end{tcolorbox}
+
+\subsection*{Causality and comparability checks}
+Before any training, the full smoke suite reported \textbf{32 passed, 1 skipped}. The dedicated custom test verifies the expected local/global layer pattern and perturbs only future tokens; logits before the perturbation boundary must remain unchanged. The custom model smoke also returned the expected output shape \code{(2, 24, 97)}.
+
+The negative result therefore is not explained by a silent switch or obvious future-token leakage. The custom run used the same data order policy, 40.96M training-token budget, 2M-token final validation slice, parameter count, and three seeds as the baseline. This matters because Part 5 explicitly separates a genuine negative result from an implementation bug.
+
+\subsection*{Experimental matrix}
+The study trained \textbf{39 models}: 21 runs for the baseline plus six single-technique variants, followed by 18 runs for the five-technique final stack and its leave-one-out variants. No validation tokens were used for optimization or model selection during training; the Phase-1 screen only chose which architecture would be tested next.
+
+\newpage
+% ==================== PAGE 3 ====================
+\section*{4. One-at-a-time ablations}
+\begin{center}
+\includegraphics[width=0.93\textwidth]{../figures/single_ablation_exact.png}
+\end{center}
+\vspace{-4pt}
+\begin{table}[h]
+\centering\scriptsize
+\caption{Single-technique results. Deltas are relative to the same 3-seed L5 baseline; lower is better.}
+\begin{tabular}{lrrrr}
+\toprule
+\textbf{Technique} & \textbf{bpb mean $\pm$ std} & \textbf{$\Delta$ bpb} & \textbf{paired $p$} & \textbf{Params} \\
+\midrule
+XSA & 1.627647 $\pm$ 0.000211 & -0.008656 & 0.0571 & 6.602M \\
+LeakyReLU$^2$ & 1.630125 $\pm$ 0.002984 & -0.006178 & 0.0198 & 6.602M \\
+Value residual & 1.631333 $\pm$ 0.002576 & -0.004970 & 0.0250 & 6.602M \\
+Recurrence & 1.632645 $\pm$ 0.005517 & -0.003658 & 0.0853 & 6.602M \\
+Baseline & 1.636303 $\pm$ 0.003831 & 0 & -- & 6.602M \\
+MLP 3x & 1.637478 $\pm$ 0.003579 & +0.001176 & 0.7120 & 8.371M \\
+Alt-local (new) & 1.639190 $\pm$ 0.003358 & +0.002887 & 0.3500 & 6.602M \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The median within-experiment standard deviation was \textbf{0.003358 bpb}, so the prespecified ``about 2x noise'' threshold is approximately 0.00672 bpb. XSA is the only single effect whose magnitude clearly exceeds that threshold, although its paired $p=0.057$ is borderline with only three pairs. LeakyReLU$^2$ and value residual have favorable paired $p$-values but smaller effect sizes relative to the conservative noise heuristic. Recurrence is promising but unresolved. MLP 3x is neutral in isolation.
+
+The custom alt-local variant is \emph{not} evidence of an improvement: its mean is 0.00289 bpb worse than baseline and the effect is smaller than 2x the noise floor. Because the causality test passes and all run budgets match, I classify this as a \textbf{measured negative/uncertain result at this scale}, not as a bug. It was therefore excluded from the final stack.
+
+\begin{tcolorbox}[colback=light,colframe=navy,boxrule=0.5pt,arc=1mm]
+\textbf{Learning-curve deliverable.} The exact analyzer-generated validation-bpb learning curves are submitted with the project as \code{figures/single\_ablation\_learning\_curves.png}; they use the periodic evaluations from the run logs. Quantitative ranking in this report uses the 2,097,152-token final evaluation above rather than visually reading curve endpoints.
+\end{tcolorbox}
+
+\newpage
+% ==================== PAGE 4 ====================
+\section*{5. Final stack and leave-one-out interactions}
+The final core stack combines LeakyReLU$^2$, MLP 3x, value residual, recurrence on layers 2--3 after 35\% of training, and XSA on the last three layers. Its non-sliding, full-precision result is
+\[
+\boxed{1.602924 \pm 0.002127\ \bpb},
+\]
+a \textbf{-0.033379 bpb} improvement over the baseline. Mean training time was 3.361 minutes per seed.
+
+\begin{center}
+\includegraphics[width=0.88\textwidth]{../figures/leave_one_out_exact.png}
+\end{center}
+\vspace{-5pt}
+\begin{table}[h]
+\centering\scriptsize
+\caption{Leave-one-out ablation. Positive delta means removing the technique makes the stack worse.}
+\begin{tabular}{lrrr}
+\toprule
+\textbf{Configuration} & \textbf{Mean bpb $\pm$ std} & \textbf{$\Delta$ vs full stack} & \textbf{paired $p$} \\
+\midrule
+Full stack & 1.602924 $\pm$ 0.002127 & 0 & -- \\
+Remove recurrence & 1.607817 $\pm$ 0.001579 & +0.004893 & 0.0183 \\
+Remove LeakyReLU$^2$ & 1.608617 $\pm$ 0.002530 & +0.005693 & 0.0036 \\
+Remove MLP 3x & 1.610110 $\pm$ 0.002243 & +0.007186 & 0.0821 \\
+Remove XSA & 1.613018 $\pm$ 0.001963 & +0.010094 & 0.0498 \\
+Remove value residual & 1.616490 $\pm$ 0.004106 & +0.013567 & 0.0492 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The leave-one-out noise floor is 0.002243 bpb; twice this is 0.004486. \textbf{Every removal exceeds that magnitude threshold}. Value residual and XSA are the largest stack dependencies. Recurrence and LeakyReLU$^2$ also contribute reliably. MLP 3x is the interesting case: its +0.00719 removal penalty clears the magnitude threshold even though $p=0.082$ with only three pairs, so I treat it as evidence of interaction rather than a standalone significance claim.
+
+\begin{tcolorbox}[colback=light,colframe=navy,boxrule=0.5pt,arc=1mm]
+\textbf{Additivity test.} The one-at-a-time deltas predict a -0.022285 bpb stack gain, but the observed gain is -0.033379 bpb. The \textbf{-0.011094 bpb interaction residual} makes the stack about \textbf{1.50x stronger} than the additive prediction; roughly one third of the total improvement is not explained by summing isolated effects.
+\end{tcolorbox}
+
+\newpage
+% ==================== PAGE 5 ====================
+\section*{6. Bytes: quantization, compression, and sliding evaluation}
+For each final-stack seed, I ran \code{nanolm.compress} for 4/5/6/8-bit exports with both zlib and LZMA. A choice is eligible only when the \emph{largest} artifact across all three seeds is at most 6.5 MB.
+
+\begin{table}[h]
+\centering\scriptsize
+\caption{Quantization-bits $\times$ compressor table. bpb is non-sliding after quantization round-trip; compressor changes bytes, not model predictions.}
+\begin{tabular}{rrrrrr}
+\toprule
+\textbf{Bits} & \textbf{Compressor} & \textbf{Mean MB} & \textbf{Max MB} & \textbf{bpb mean $\pm$ std} & \textbf{Quant. cost} \\
+\midrule
+4 & LZMA & 3.759 & 3.761 & 1.627138 $\pm$ 0.001564 & +0.024214 \\
+4 & zlib & 4.024 & 4.027 & 1.627138 $\pm$ 0.001564 & +0.024214 \\
+5 & LZMA & 4.690 & 4.697 & 1.608281 $\pm$ 0.001907 & +0.005358 \\
+5 & zlib & 5.085 & 5.087 & 1.608281 $\pm$ 0.001907 & +0.005358 \\
+\textbf{6} & \textbf{LZMA} & \textbf{5.571} & \textbf{5.576} & \textbf{1.604243 $\pm$ 0.002150} & \textbf{+0.001319} \\
+6 & zlib & 5.804 & 5.805 & 1.604243 $\pm$ 0.002150 & +0.001319 \\
+8 & LZMA & 7.613 & 7.616 & 1.603003 $\pm$ 0.002108 & +0.000079 \\
+8 & zlib & 7.611 & 7.616 & 1.603003 $\pm$ 0.002108 & +0.000079 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{center}
+\includegraphics[width=0.63\textwidth]{../figures/compression_exact.png}
+\end{center}
+\vspace{-5pt}
+Eight-bit weights preserve bpb almost exactly but fail the byte budget. Six-bit LZMA is the best feasible high-precision choice: its worst seed is 5.576 MB, leaving 0.924 MB of headroom, while costing only +0.001319 bpb non-sliding. Five and four bits save more space but pay much larger bpb penalties.
+
+\subsection*{Sliding-window evaluation on the actual quantized model}
+The selected int6 weights were reloaded and evaluated directly at each stride; the leaderboard score is therefore not an arithmetic combination of separate full-precision and quantization measurements.
+
+\begin{center}
+\includegraphics[width=0.60\textwidth]{../figures/sliding_exact.png}
+\end{center}
+\vspace{-5pt}
+Stride 64 gives the best score. Full precision improves from 1.602924 to 1.554647 bpb, and the int6 round-trip reaches \textbf{1.556002 $\pm$ 0.002346 bpb}. The sliding int6 penalty is only about +0.001355 bpb, consistent with the non-sliding quantization cost.
+
+\newpage
+% ==================== PAGE 6 ====================
+\section*{7. Analysis: what changed, what interacted, and what failed}
+\subsection*{What we learned that we did not expect}
+The most important surprise is that \textbf{MLP 3x looks useless alone but useful inside the stack}. Alone, it is slightly worse than baseline (+0.00118 bpb, $p=0.712$). Yet removing it from the final stack worsens bpb by +0.00719. That reversal is larger than twice the leave-one-out noise floor and helps explain why the full stack beats the sum of the isolated deltas by 0.01109 bpb. In other words, the experiment does not support a ``pick the individually best knobs'' strategy: architecture changes alter the context in which other changes operate. A wider MLP may not help the L5 representation by itself, but it becomes useful when value residual, recurrence, XSA, and LeakyReLU$^2$ reshape optimization and information flow.
+
+\subsection*{Why the custom local-attention idea did not enter the stack}
+Alternating a 256-token local window into half of a six-layer model produced 1.63919 $\pm$ 0.00336 bpb, versus 1.63630 $\pm$ 0.00383 for baseline. The measured delta (+0.00289) is both unfavorable and below the conservative resolution threshold. The implementation passed both generic and dedicated causality tests, changed the expected layers, added no parameters, and used identical training/evaluation budgets. I therefore do not interpret this as a hidden bug. A plausible explanation is that at sequence length 512, cutting half the blocks to a 256-token receptive field removes useful long-range mixing while the remaining three global blocks are too few for the local inductive bias to pay off. More seeds or a window sweep would be needed to distinguish slight harm from pure noise.
+
+\subsection*{Do the effects add up?}
+No. The sum of the isolated technique deltas is -0.02229 bpb, but the final stack improves by -0.03338. The residual -0.01109 bpb is too large to ignore relative to the measured noise floor. The leave-one-out results locate the interaction: every component matters once the stack is assembled, including MLP 3x. This directly answers the assignment's additivity question with paired 3-seed evidence rather than inference from single runs.
+
+\subsection*{Architecture gain versus evaluation gain}
+There are two separable improvements:
+\begin{itemize}
+\item \textbf{Architecture/training:} baseline 1.636303 $\rightarrow$ stack 1.602924, a -0.033379 bpb (about 2.0\%) gain under identical non-sliding evaluation.
+\item \textbf{Evaluation context:} stack 1.602924 $\rightarrow$ 1.554647 with stride 64, an additional -0.048277 bpb full-precision gain. This is test-time context reuse, not a training improvement.
+\end{itemize}
+Keeping these metrics separate prevents sliding evaluation from being misattributed to the architecture. The final leaderboard number combines both because the rules explicitly allow sliding evaluation.
+
+\subsection*{Quantization lesson}
+The byte budget is not simply a parameter-count limit. Eight-bit compression fails despite almost zero quality loss; four-bit compression is tiny but costs 0.0242 bpb. Six-bit LZMA sits at the useful knee: 5.576 MB maximum with only 0.00132 bpb non-sliding cost. The compressor changes file size but not the quantized model's bpb, which is why LZMA is preferred at the same bit width.
+
+\newpage
+% ==================== PAGE 7 ====================
+\section*{8. Conclusion, limitations, and reproducibility}
+\subsection*{Conclusion}
+The final system satisfies the token, validation, and byte constraints and reaches \textbf{1.556002 $\pm$ 0.002346 bpb} with a \textbf{5.576 MB maximum artifact}. The key research result is not the rank itself but the interaction structure: single-technique measurements predict only two thirds of the final architecture gain, and MLP 3x changes from neutral alone to useful in context. The custom alternating-local-attention key was a valid but unsuccessful idea at this scale; correctness checks and matched budgets make that negative result informative rather than ambiguous.
+
+\begin{tcolorbox}[colback=light,colframe=green,boxrule=0.8pt,arc=1.5mm]
+\centering
+\textbf{Leaderboard row}\\[3pt]
+\large \textbf{1.556002 $\pm$ 0.002346 bpb} \quad | \quad \textbf{5.576 MB max}\\[2pt]
+\normalsize int6 + LZMA \quad | \quad stride 64 \quad | \quad \code{configs/final/selected\_final.yaml}
+\end{tcolorbox}
+
+\subsection*{Limitations}
+\begin{itemize}
+\item Three seeds satisfy the assignment but still give low power for borderline paired tests; MLP 3x leave-one-out is the clearest example ($p=0.082$ despite a practically meaningful effect).
+\item The custom attention experiment tests only one local window (256) and one alternation pattern. It rules out a clear win for this setting, not the entire design family.
+\item The project fixes training tokens, not FLOPs. Recurrence increases compute per token, so the final stack is more expensive even though it obeys the assignment's L5 token budget.
+\item Sliding-window evaluation improves context coverage but increases evaluation time; stride 64 averaged about 42.25 s versus 5.59 s non-sliding for the full-precision stack.
+\end{itemize}
+
+\subsection*{Reproducibility record}
+\small
+\textbf{Frozen result commit:} \code{12bb9bf8394fcff4d6c17292a19ce8852bfb66e2}\\
+\textbf{Run-time project commit:} \code{56542a8e32f4ab46bb2484371a32c6df914781c1}\\
+\textbf{Pinned upstream:} \code{8418fc1bae85657190f11749483bf2e729b9702c}\\
+\textbf{Environment:} Python 3.11.13; torch 2.6.0+cu124; CUDA 12.4; NumPy 2.2.6; NVIDIA A100-PCIE-40GB.\\
+\textbf{Correctness:} 32 passed, 1 skipped; dedicated custom causality/pattern test included.\\[2pt]
+\textbf{Core result files:}
+\begin{itemize}[leftmargin=15pt,itemsep=0pt,topsep=1pt]
+\item \code{results/final/single_ablation_summary.csv}
+\item \code{results/final/golf_final_core_summary.csv}
+\item \code{results/final/golf_final_core_compression_summary.csv}
+\item \code{results/final/final_quant_sliding_summary.csv}
+\end{itemize}
+\normalsize
+
+\subsection*{References}
+\small
+\textbf{[1]} L. Kong, \emph{Language Models from Scratch to Frontier: nanolm tutorial}, Parts 4--5 and HW4, pinned at \code{8418fc1}. \href{https://github.com/lkk688/DeepDataMiningLearning/blob/8418fc1bae85657190f11749483bf2e729b9702c/DeepDataMiningLearning/llm/TUTORIAL_nanolm.md}{Upstream tutorial link}.\\
+\textbf{[2]} Project repository: \url{https://github.com/Parth-Panchal-284/parameter-golf-research-bench}
+
+\end{document}
