@@ -1,0 +1,20 @@
+# Large/local experiment artifacts
+data/
+outputs/
+.cache/
+__pycache__/
+*.pyc
+
+# Curated outputs only
+results/*
+!results/final/
+!results/final/**
+
+# Keep final figures/report, ignore temporary renders
+report/_*/
+figures/_*/
+
+# Editor/OS
+.DS_Store
+.vscode/
+.idea/

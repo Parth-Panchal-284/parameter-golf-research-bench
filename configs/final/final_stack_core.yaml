@@ -1,0 +1,19 @@
+defaults: [../../../_deps/DeepDataMiningLearning/DeepDataMiningLearning/llm/nanolm/configs/laptop/L5_golf_mini.yaml]
+name: final_stack_core
+model:
+  mlp: leaky_relu2
+  mlp_mult: 3
+  value_residual: true
+  recur_layers: [2, 3]
+  recur_start_frac: 0.35
+  xsa_last_n: 3
+train:
+  max_steps: 2500
+  max_time_sec: 0
+eval:
+  final_eval_tokens: 2097152
+  sliding_stride: 64
+export:
+  quant_bits: 6
+  compressor: lzma
+  budget_mb: 6.5

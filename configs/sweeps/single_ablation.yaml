@@ -1,0 +1,31 @@
+name: golf_single
+base: ../../../_deps/DeepDataMiningLearning/DeepDataMiningLearning/llm/nanolm/configs/laptop/L5_golf_mini.yaml
+seeds: [1337, 42, 2026]
+common:
+  train.max_steps: 2500
+  train.max_time_sec: 0
+  train.eval_every: 500
+  eval.final_eval_tokens: 2097152
+  eval.sliding_stride: 0
+  export.quant_bits: 0
+runs:
+  - name: baseline
+  - name: leaky_relu2
+    overrides:
+      model.mlp: leaky_relu2
+  - name: recurrence
+    overrides:
+      model.recur_layers: [2, 3]
+      model.recur_start_frac: 0.35
+  - name: value_residual
+    overrides:
+      model.value_residual: true
+  - name: mlp3x
+    overrides:
+      model.mlp_mult: 3
+  - name: xsa
+    overrides:
+      model.xsa_last_n: 3
+  - name: alt_local
+    overrides:
+      model.alt_local_window: 256
