@@ -1,0 +1,2 @@
+final_bpb_mean,final_bpb_std,artifact_MB_mean,artifact_MB_max,quant_bits,compressor,sliding_stride,config,seeds
+1.5560019284727125,0.002346322909307499,5.570701333333333,5.575632,6,lzma,64,configs/final/selected_final.yaml,"1337,42,2026"

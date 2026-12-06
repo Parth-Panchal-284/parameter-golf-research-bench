@@ -1,0 +1,12 @@
+project_commit=56542a8e32f4ab46bb2484371a32c6df914781c1
+upstream_commit=8418fc1bae85657190f11749483bf2e729b9702c
+upstream_dirty=3
+python=3.11.13
+platform=Linux-5.14.0-687.66.1.el9_8.x86_64-x86_64-with-glibc2.34
+torch=2.6.0+cu124
+cuda=12.4
+numpy=2.2.6
+pandas=2.2.3
+scipy=1.15.2
+pyyaml=6.0.4
+gpu=NVIDIA A100-PCIE-40GB

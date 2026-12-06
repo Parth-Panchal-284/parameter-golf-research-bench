@@ -1,0 +1,4 @@
+noise_floor_std=0.003358
+alt_local_delta=+0.002887
+alt_local_p=0.349977
+recommendation=use core stack; keep alt_local as measured negative/uncertain result

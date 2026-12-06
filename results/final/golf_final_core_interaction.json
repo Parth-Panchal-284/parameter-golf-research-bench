@@ -1,0 +1,14 @@
+{
+  "mode": "core",
+  "techniques": [
+    "leaky_relu2",
+    "mlp3x",
+    "value_residual",
+    "recurrence",
+    "xsa"
+  ],
+  "baseline_mean": 1.636302715243194,
+  "predicted_additive_delta": -0.022285155644118,
+  "actual_stack_delta": -0.03337893273908921,
+  "interaction_residual": -0.011093777094971207
+}

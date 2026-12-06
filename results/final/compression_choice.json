@@ -1,0 +1,12 @@
+{
+  "mode": "core",
+  "sweep": "golf_final_core",
+  "bits": 6,
+  "compressor": "lzma",
+  "size_MB_mean": 5.570701333333333,
+  "size_MB_max": 5.575632,
+  "quant_non_sliding_bpb_mean": 1.6042427953914007,
+  "quant_gap_mean": 0.0013190128872958933,
+  "stride": 64,
+  "full_precision_sliding_bpb_mean": 1.5546472651570102
+}
